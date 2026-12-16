@@ -1,42 +1,38 @@
+// SubmissionController.java
 package hei.school;
 
 import java.math.BigDecimal;
-import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
 import hei.school.application.*;
+import hei.school.Exercise;
 import hei.school.domain.GradeRules;
 import hei.school.domain.SubmissionWindow;
-import hei.school.infrastructure.JdbcExerciseRepository;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.PutMapping;
-import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
 
 @RestController
 public class SubmissionController {
 
     @Autowired
-    private JdbcTemplate jdbcTemplate;
+    private SubmissionRepository submissions;
+
+    @Autowired
+    private StudentRepository students;
 
     @Autowired
     private ExerciseRepository exerciseRepository;
 
     @Autowired
-    private GradeNotifications gradeNotifications;
+    private SubmissionValidator validator;
 
     @Autowired
-    private SubmissionValidator validator;
+    private GradeNotifications gradeNotifications;
 
     @PostMapping("/exercises/{id}/submissions")
     public ResponseEntity<?> submit(@PathVariable long id, @RequestBody Map<String, Object> body) {
@@ -52,7 +48,7 @@ public class SubmissionController {
         Exercise exercise = exerciseRepository.findById(id)
                 .orElseThrow(() -> new NotFoundException("Exercice introuvable"));
 
-        if (jdbcTemplate.queryForList("SELECT * FROM student WHERE id = ?", studentId).isEmpty()) {
+        if (!students.exists(studentId)) {
             throw new NotFoundException("Étudiant introuvable");
         }
         validator.ensureNotAlreadySubmitted(id, studentId);
@@ -73,10 +69,7 @@ public class SubmissionController {
         }
         boolean late = window.isLate(now);
 
-        jdbcTemplate.update(
-                "INSERT INTO submission (exercise_id, student_id, content, repo_url, submitted_at) VALUES (?, ?, ?, ?, ?)",
-                id, studentId, content, repoUrl, Timestamp.valueOf(now));
-        Long submissionId = jdbcTemplate.queryForObject("SELECT max(id) FROM submission", Long.class);
+        long submissionId = submissions.save(id, studentId, content, repoUrl, now);
 
         Map<String, Object> result = new HashMap<>();
         result.put("id", submissionId);
@@ -88,30 +81,24 @@ public class SubmissionController {
 
     @GetMapping("/submissions/{id}")
     public ResponseEntity<?> get(@PathVariable long id) {
-        List<Map<String, Object>> rows = jdbcTemplate.queryForList(
-                "SELECT s.*, e.title, e.deadline, e.duration_minutes, e.max_points FROM submission s JOIN exercise e ON e.id = s.exercise_id WHERE s.id = ?",
-                id);
-        if (rows.isEmpty()) {
-            return ResponseEntity.status(404).body(Map.of("error", "Soumission introuvable"));
-        }
-        Map<String, Object> row = rows.get(0);
-        SubmissionWindow window = JdbcExerciseRepository.windowOf(row);
-        LocalDateTime submittedAt = ((Timestamp) row.get("submitted_at")).toLocalDateTime();
+        SubmissionWithExercise s = submissions.findWithExercise(id)
+                .orElseThrow(() -> new NotFoundException("Soumission introuvable"));
+
+        SubmissionWindow window = new SubmissionWindow(s.deadline(), s.durationMinutes());
 
         Map<String, Object> result = new HashMap<>();
-        result.put("id", row.get("id"));
-        result.put("exercise", row.get("title"));
-        result.put("studentId", row.get("student_id"));
-        result.put("content", row.get("content"));
-        result.put("repoUrl", row.get("repo_url"));
-        result.put("submittedAt", submittedAt);
-        result.put("late", window.isLate(submittedAt));
-        if (row.get("raw_points") != null) {
-            BigDecimal raw = (BigDecimal) row.get("raw_points");
-            BigDecimal max = (BigDecimal) row.get("max_points");
-            result.put("rawPoints", raw.doubleValue());
-            result.put("grade", GradeRules.penalizedGrade(raw, max, window, submittedAt).doubleValue());
-            result.put("feedback", row.get("feedback"));
+        result.put("id", s.id());
+        result.put("exercise", s.exerciseTitle());
+        result.put("studentId", s.studentId());
+        result.put("content", s.content());
+        result.put("repoUrl", s.repoUrl());
+        result.put("submittedAt", s.submittedAt());
+        result.put("late", window.isLate(s.submittedAt()));
+        if (s.rawPoints() != null) {
+            result.put("rawPoints", s.rawPoints().doubleValue());
+            result.put("grade", GradeRules.penalizedGrade(
+                    s.rawPoints(), s.maxPoints(), window, s.submittedAt()).doubleValue());
+            result.put("feedback", s.feedback());
         }
         return ResponseEntity.ok(result);
     }
@@ -119,36 +106,29 @@ public class SubmissionController {
     @PutMapping("/submissions/{id}/grade")
     public ResponseEntity<?> grade(@PathVariable long id, @RequestBody Map<String, Object> body) {
         if (body.get("points") == null) {
-            return ResponseEntity.badRequest().body(Map.of("error", "points est obligatoire"));
+            throw new ValidationException("points est obligatoire");
         }
         double points = ((Number) body.get("points")).doubleValue();
         String feedback = (String) body.get("feedback");
 
-        List<Map<String, Object>> rows = jdbcTemplate.queryForList(
-                "SELECT s.*, e.title, e.deadline, e.duration_minutes, e.max_points, st.full_name, st.email, st.phone "
-                        + "FROM submission s JOIN exercise e ON e.id = s.exercise_id JOIN student st ON st.id = s.student_id "
-                        + "WHERE s.id = ?",
-                id);
-        if (rows.isEmpty()) {
-            return ResponseEntity.status(404).body(Map.of("error", "Soumission introuvable"));
-        }
-        Map<String, Object> row = rows.get(0);
-        double max = ((BigDecimal) row.get("max_points")).doubleValue();
+        SubmissionForGrading row = submissions.findForGrading(id)
+                .orElseThrow(() -> new NotFoundException("Soumission introuvable"));
+
+        double max = row.maxPoints().doubleValue();
         if (points < 0 || points > max) {
-            return ResponseEntity.badRequest().body(Map.of("error", "Les points doivent être entre 0 et " + max));
+            throw new ValidationException("Les points doivent être entre 0 et " + max);
         }
 
-        jdbcTemplate.update("UPDATE submission SET raw_points = ?, feedback = ?, graded_at = now() WHERE id = ?",
-                points, feedback, id);
+        submissions.grade(id, points, feedback);
 
-        SubmissionWindow window = JdbcExerciseRepository.windowOf(row);
-        LocalDateTime submittedAt = ((Timestamp) row.get("submitted_at")).toLocalDateTime();
-        boolean late = window.isLate(submittedAt);
-        double grade = GradeRules.penalizedGrade(BigDecimal.valueOf(points), (BigDecimal) row.get("max_points"),
-                window, submittedAt).doubleValue();
+        SubmissionWindow window = new SubmissionWindow(row.deadline(), row.durationMinutes());
+        boolean late = window.isLate(row.submittedAt());
+        double grade = GradeRules.penalizedGrade(
+                BigDecimal.valueOf(points), row.maxPoints(), window, row.submittedAt()).doubleValue();
 
-        gradeNotifications.publish(new GradePublished((String) row.get("full_name"), (String) row.get("email"),
-                (String) row.get("phone"), (String) row.get("title"), grade, feedback));
+        gradeNotifications.publish(new GradePublished(
+                row.studentFullName(), row.studentEmail(), row.studentPhone(),
+                row.exerciseTitle(), grade, feedback));
 
         Map<String, Object> result = new HashMap<>();
         result.put("id", id);
