@@ -1,11 +1,10 @@
-// SubmissionController.java
 package hei.school;
 
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.Optional;
 
 import hei.school.application.*;
 import hei.school.Exercise;
@@ -34,6 +33,9 @@ public class SubmissionController {
     @Autowired
     private GradeNotifications gradeNotifications;
 
+    @Autowired
+    private Clock clock;
+
     @PostMapping("/exercises/{id}/submissions")
     public ResponseEntity<?> submit(@PathVariable long id, @RequestBody Map<String, Object> body) {
         if (body.get("studentId") == null) {
@@ -53,22 +55,10 @@ public class SubmissionController {
         }
         validator.ensureNotAlreadySubmitted(id, studentId);
 
-        SubmissionWindow window = exercise.window();
-        LocalDateTime now = LocalDateTime.now();
-        if (window.isTimed()) {
-            Optional<LocalDateTime> startedAt = exerciseRepository.findStart(id, studentId);
-            if (startedAt.isEmpty()) {
-                throw new UnprocessableException(
-                        "Cet exercice est minuté : démarrez-le avec POST /exercises/" + id + "/start avant de soumettre");
-            }
-            if (window.isTimeOver(startedAt.get(), now)) {
-                throw new UnprocessableException(
-                        "Temps écoulé : l'exercice durait " + window.durationMinutes()
-                                + " minutes et a été démarré à " + startedAt.get());
-            }
-        }
-        boolean late = window.isLate(now);
+        LocalDateTime now = LocalDateTime.now(clock);
+        validator.validateTiming(exercise, studentId, now);
 
+        boolean late = exercise.window().isLate(now);
         long submissionId = submissions.save(id, studentId, content, repoUrl, now);
 
         Map<String, Object> result = new HashMap<>();
