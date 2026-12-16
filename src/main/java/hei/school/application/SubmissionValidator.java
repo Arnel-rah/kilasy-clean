@@ -1,15 +1,14 @@
 package hei.school.application;
 
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 @Service
 public class SubmissionValidator {
 
-    private final JdbcTemplate jdbcTemplate;
+    private final SubmissionRepository submissions;
 
-    public SubmissionValidator(JdbcTemplate jdbcTemplate) {
-        this.jdbcTemplate = jdbcTemplate;
+    public SubmissionValidator(SubmissionRepository submissions) {
+        this.submissions = submissions;
     }
 
     public void validateInput(long studentId, String content, String repoUrl) {
@@ -27,10 +26,7 @@ public class SubmissionValidator {
     }
 
     public void ensureNotAlreadySubmitted(long exerciseId, long studentId) {
-        Integer already = jdbcTemplate.queryForObject(
-                "SELECT count(*) FROM submission WHERE exercise_id = ? AND student_id = ?",
-                Integer.class, exerciseId, studentId);
-        if (already != null && already > 0) {
+        if (submissions.exists(exerciseId, studentId)) {
             throw new ConflictException("Cet étudiant a déjà soumis cet exercice");
         }
     }
