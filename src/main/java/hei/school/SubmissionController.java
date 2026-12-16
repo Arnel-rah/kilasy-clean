@@ -8,9 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-import hei.school.application.ExerciseRepository;
-import hei.school.application.GradeNotifications;
-import hei.school.application.GradePublished;
+import hei.school.application.*;
 import hei.school.domain.GradeRules;
 import hei.school.domain.SubmissionWindow;
 import hei.school.infrastructure.JdbcExerciseRepository;
@@ -37,47 +35,40 @@ public class SubmissionController {
     @Autowired
     private GradeNotifications gradeNotifications;
 
+    @Autowired
+    private SubmissionValidator validator;
+
     @PostMapping("/exercises/{id}/submissions")
     public ResponseEntity<?> submit(@PathVariable long id, @RequestBody Map<String, Object> body) {
         if (body.get("studentId") == null) {
-            return ResponseEntity.badRequest().body(Map.of("error", "studentId est obligatoire"));
+            throw new ValidationException("studentId est obligatoire");
         }
         long studentId = ((Number) body.get("studentId")).longValue();
         String content = (String) body.get("content");
         String repoUrl = (String) body.get("repoUrl");
-        if ((content == null || content.isBlank()) && (repoUrl == null || repoUrl.isBlank())) {
-            return ResponseEntity.badRequest().body(Map.of("error", "Il faut du code ou un lien vers un dépôt GitHub"));
-        }
-        if (repoUrl != null && !repoUrl.isBlank() && !repoUrl.startsWith("https://github.com/")) {
-            return ResponseEntity.badRequest().body(Map.of("error", "Le lien doit pointer vers GitHub"));
-        }
 
-        Optional<Exercise> exercise = exerciseRepository.findById(id);
-        if (exercise.isEmpty()) {
-            return ResponseEntity.status(404).body(Map.of("error", "Exercice introuvable"));
-        }
-        List<Map<String, Object>> students = jdbcTemplate.queryForList("SELECT * FROM student WHERE id = ?", studentId);
-        if (students.isEmpty()) {
-            return ResponseEntity.status(404).body(Map.of("error", "Étudiant introuvable"));
-        }
-        Integer already = jdbcTemplate.queryForObject(
-                "SELECT count(*) FROM submission WHERE exercise_id = ? AND student_id = ?", Integer.class, id, studentId);
-        if (already != null && already > 0) {
-            return ResponseEntity.status(409).body(Map.of("error", "Cet étudiant a déjà soumis cet exercice"));
-        }
+        validator.validateInput(studentId, content, repoUrl);
 
-        SubmissionWindow window = exercise.get().window();
+        Exercise exercise = exerciseRepository.findById(id)
+                .orElseThrow(() -> new NotFoundException("Exercice introuvable"));
+
+        if (jdbcTemplate.queryForList("SELECT * FROM student WHERE id = ?", studentId).isEmpty()) {
+            throw new NotFoundException("Étudiant introuvable");
+        }
+        validator.ensureNotAlreadySubmitted(id, studentId);
+
+        SubmissionWindow window = exercise.window();
         LocalDateTime now = LocalDateTime.now();
         if (window.isTimed()) {
             Optional<LocalDateTime> startedAt = exerciseRepository.findStart(id, studentId);
             if (startedAt.isEmpty()) {
-                return ResponseEntity.status(422).body(Map.of("error",
-                        "Cet exercice est minuté : démarrez-le avec POST /exercises/" + id + "/start avant de soumettre"));
+                throw new UnprocessableException(
+                        "Cet exercice est minuté : démarrez-le avec POST /exercises/" + id + "/start avant de soumettre");
             }
             if (window.isTimeOver(startedAt.get(), now)) {
-                return ResponseEntity.status(422).body(Map.of("error",
-                        "Temps écoulé : l'exercice durait " + window.durationMinutes() + " minutes et a été démarré à "
-                                + startedAt.get()));
+                throw new UnprocessableException(
+                        "Temps écoulé : l'exercice durait " + window.durationMinutes()
+                                + " minutes et a été démarré à " + startedAt.get());
             }
         }
         boolean late = window.isLate(now);
