@@ -1,34 +1,47 @@
 package hei.school;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
+
+import hei.school.application.NotFoundException;
+import hei.school.application.StudentRepository;
+import hei.school.domain.Student;
 
 @RestController
 public class StudentController {
 
     @Autowired
-    private JdbcTemplate jdbcTemplate;
+    private StudentRepository students;
 
     @Autowired
     private GradeReport gradeReport;
 
     @GetMapping("/students")
     public List<Map<String, Object>> list() {
-        return jdbcTemplate.queryForList("SELECT id, reference, full_name, email, phone, cohort FROM student ORDER BY full_name");
+        return students.findAll().stream().map(StudentController::toMap).toList();
+    }
+
+    private static Map<String, Object> toMap(Student s) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("id", s.id());
+        map.put("reference", s.reference());
+        map.put("full_name", s.fullName());
+        map.put("email", s.email());
+        map.put("phone", s.phone());
+        map.put("cohort", s.cohort());
+        return map;
     }
 
     @GetMapping("/students/{id}/transcript")
     public ResponseEntity<?> transcript(@PathVariable long id) {
         Map<String, Object> report = gradeReport.build(id);
         if (report == null) {
-            return ResponseEntity.status(404).body(Map.of("error", "Étudiant introuvable"));
+            throw new NotFoundException("Étudiant introuvable");
         }
         return ResponseEntity.ok(report);
     }
